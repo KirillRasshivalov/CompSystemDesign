@@ -24,6 +24,11 @@
 /* USER CODE BEGIN Includes */
 /* USER CODE END Includes */
 
+/* External variables --------------------------------------------------------*/
+/* USER CODE BEGIN EV */
+#include "my_uart.h"
+/* USER CODE END EV */
+
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN TD */
 
@@ -199,5 +204,13 @@ void SysTick_Handler(void)
 /******************************************************************************/
 
 /* USER CODE BEGIN 1 */
+
+/**
+  * @brief This function handles USART6 global interrupt.
+  */
+void USART6_IRQHandler(void)
+{
+  my_uart_irq_handler();
+}
 
 /* USER CODE END 1 */

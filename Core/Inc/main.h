@@ -35,6 +35,7 @@ extern "C" {
 #include "led.h"
 #include "lock.h"
 #include "my_gpio.h"
+#include "mode.h"
 /* USER CODE END Includes */
 
 /* Exported types ------------------------------------------------------------*/

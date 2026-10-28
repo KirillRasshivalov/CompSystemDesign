@@ -21,10 +21,13 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include <ctype.h>
+#include <stdlib.h>
 #include "button.h"
 #include "led.h"
 #include "lock.h"
 #include "my_gpio.h"
+#include "my_uart.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -42,7 +45,6 @@
 /* USER CODE END PM */
 
 /* Private variables ---------------------------------------------------------*/
- UART_HandleTypeDef huart6;
 
 /* USER CODE BEGIN PV */
 
@@ -51,7 +53,6 @@
 /* Private function prototypes -----------------------------------------------*/
 void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
-static void MX_USART6_UART_Init(void);
 /* USER CODE BEGIN PFP */
 
 /* USER CODE END PFP */
@@ -89,94 +90,124 @@ int main(void)
 
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
-  MX_USART6_UART_Init();
   /* USER CODE BEGIN 2 */
-  /* Свой GPIO-драйвер для кнопки/LED (CubeMX мог оставить HAL + NOPULL на PC15) */
+  /* Свой GPIO-драйвер для кнопки/LED */
   my_gpio_init_pin(GPIOD, GPIO_PIN_13, MY_GPIO_MODE_OUTPUT_PP, MY_GPIO_NOPULL);
   my_gpio_init_pin(GPIOD, GPIO_PIN_14, MY_GPIO_MODE_OUTPUT_PP, MY_GPIO_NOPULL);
   my_gpio_init_pin(GPIOD, GPIO_PIN_15, MY_GPIO_MODE_OUTPUT_PP, MY_GPIO_NOPULL);
   my_gpio_init_pin(GPIOC, GPIO_PIN_15, MY_GPIO_MODE_INPUT, MY_GPIO_PULLUP);
+  /* Свой драйвер USART6 (часть 2, способ 1) — без HAL_UART_* */
+  my_uart_init(9600);
+  my_uart_set_mode(MY_UART_MODE_POLL);
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
-  uint32_t t_press = 0;
   uint32_t attempts = 0;
-  uint8_t etalon_code[] = {0, 1, 1, 1, 0, 1, 0, 0};
+
+  char password[8];
+  char new_password[8];
+
+  for (int i = 0; i < 8; i++) {
+	  password[i] = (char)('a' + i);
+	  new_password[i] = '*';
+  }
+
+  uint8_t index_of_input = 0;
   uint8_t index = 0;
-  lock_state curr_lock_state = NONE;
+
+  lock_state curr_lock_state = START_ENTER_COMBINATION;
+  programm_mode curr_programm_mode = NON_INTERRAPTING_MODE;
+
   uint32_t start_time_wait = 0;
   uint32_t start_time_attempts_end = 0;
   uint32_t start_time_await = 0;
   uint8_t prev_index = 0;
 
+
+  char move_to_input_password_message[]  = "Начинаем ввод нового пароля.\n";
+
+  char incorrect_new_password_enter[] = "Новый пароль не может содержать такого символа.\n Для повторного ввода снова нажмите '+'.\n";
+
+  char confirm_new_password_message[] = "Подтвердите заменя пароля введя 'y' на клавиатуре.\n";
+
+  char password_correctly_changed_message[] = "Пароль успещно заменен!\n";
+
+  char turn_on_interrapting_mode_message[] = "Успешно включен режим ввода с прерываниями\n";
+
+  char turn_on_non_interrapting_mode_message[] = "Успешно включен режим ввода без прерываний\n";
+
+  char c;
+
+
   while (1)
   {
-    /* USER CODE END WHILE */
-
-    /* USER CODE BEGIN 3 */
 	  btn_event_t ev = process_button();
+
 	  uint32_t curr_tick_rate = HAL_GetTick();
+	  uint8_t got_char = 0;
+
+	  if (ev == BTN_RELEASE) {
+		  if (curr_programm_mode == NON_INTERRAPTING_MODE) {
+			  curr_programm_mode = INTERRAPTING_MODE;
+			  my_uart_set_mode(MY_UART_MODE_IT);
+			  my_uart_write(turn_on_interrapting_mode_message,
+					  sizeof(turn_on_interrapting_mode_message) - 1);
+		  } else {
+			  my_uart_set_mode(MY_UART_MODE_POLL);
+			  curr_programm_mode = NON_INTERRAPTING_MODE;
+			  my_uart_write(turn_on_non_interrapting_mode_message,
+					  sizeof(turn_on_non_interrapting_mode_message) - 1);
+		  }
+	  }
+
+	  /* Один API my_uart: в POLL читает SR/DR, в IT — очередь из IRQ */
+	  if (my_uart_try_getc(&c)) {
+		  got_char = 1;
+		  my_uart_putc(c); /* эхо */
+		  switch (c) {
+		  case '+':
+			  curr_lock_state = START_ENTER_NEW_COMBINATION;
+			  index_of_input = 0;
+			  for (int i = 0; i < 8; i++) {
+				  new_password[i] = '*';
+			  }
+			  my_uart_write(move_to_input_password_message,
+					  sizeof(move_to_input_password_message) - 1);
+			  got_char = 0;
+			  break;
+		  case '\r':
+		  case '\n':
+			  if (curr_lock_state == START_ENTER_NEW_COMBINATION && index_of_input > 0) {
+				  my_uart_write(confirm_new_password_message,
+						  sizeof(confirm_new_password_message) - 1);
+			  }
+			  got_char = 0;
+			  break;
+		  case 'y':
+		  case 'Y':
+			  if (curr_lock_state == START_ENTER_NEW_COMBINATION && index_of_input > 0) {
+				  my_uart_write(password_correctly_changed_message,
+						  sizeof(password_correctly_changed_message) - 1);
+				  for (int i = 0; i < 8; i++) {
+					  password[i] = new_password[i];
+					  new_password[i] = '*';
+				  }
+				  index = 0;
+				  index_of_input = 0;
+				  curr_lock_state = START_ENTER_COMBINATION;
+				  got_char = 0;
+			  }
+			  break;
+		  default:
+			  break;
+		  }
+	  }
+
 	  switch (curr_lock_state) {
-	  	  case INCORRECT_NUM:
-	  		  if (curr_tick_rate - start_time_wait >= 300) {
-	  			  turn_off_red();
-	  			  curr_lock_state = NONE;
-	  		  }
-	  		  break;
-	  	  case CODE_CORRECT:
-	  		  if (curr_tick_rate - start_time_wait >= 2000) {
-	  			turn_off_green();
-	  			curr_lock_state = NONE;
-	  		  }
-	  		  break;
-	  	  case CORRECT_SINGLE_CODE:
-	  		  if (curr_tick_rate - start_time_wait >= 300) {
-	  			  turn_off_orange();
-	  			  curr_lock_state = NONE;
-	  		  }
-	  		  break;
-	  	  case ALL_ATTEMPTS_END_LIGHT_OFF:
-	  		  turn_off_red();
-	  		  if (curr_tick_rate - start_time_attempts_end >= 300) {
-	  			  start_time_attempts_end = HAL_GetTick();
-	  			  curr_lock_state = ALL_ATTEMPTS_END_LIGHT_ON;
-	  		  }
-	  		  if (curr_tick_rate - start_time_wait >= 5000) {
-	  			  turn_off_red();
-	  			  curr_lock_state = NONE;
-	  		  }
-	  		  break;
-	  	  case ALL_ATTEMPTS_END_LIGHT_ON:
-	  		  turn_on_red();
-	  		  if (curr_tick_rate - start_time_attempts_end >= 300) {
-	  			  start_time_attempts_end = HAL_GetTick();
-	  			  curr_lock_state = ALL_ATTEMPTS_END_LIGHT_OFF;
-	  		  }
-	  		  if (curr_tick_rate - start_time_wait >= 5000) {
-	  			  turn_off_red();
-	  			  curr_lock_state = NONE;
-	  		  }
-	  		  break;
-	  	  case TIMEOUT:
-	  		  if (curr_tick_rate - start_time_wait >= 3000) {
-	  			  turn_off_orange();
-	  			  index = 0;
-	  			  curr_lock_state = NONE;
-	  		  }
-	  		  break;
-	  	  case NONE:
-	  		  if (ev == BTN_PRESS) {
-	  			  t_press = HAL_GetTick();
-	  		  } else if (ev == BTN_RELEASE) {
-	  			  uint32_t dt = HAL_GetTick() - t_press;
-	  			  uint8_t signal_semantic;
-	  			  if (dt < 500) {
-	  				  signal_semantic = 0;
-	  			  } else {
-	  				  signal_semantic = 1;
-	  			  }
-	  			  if (signal_semantic == etalon_code[index]) {
+	  	  case START_ENTER_COMBINATION:
+	  		  if (got_char) {
+	  			  if (password[index] == (char)tolower((unsigned char)c)) {
 	  				  start_time_wait = HAL_GetTick();
 	  				  turn_on_only_orange();
 	  				  curr_lock_state = CORRECT_SINGLE_CODE;
@@ -197,24 +228,92 @@ int main(void)
 	  					  curr_lock_state = ALL_ATTEMPTS_END_LIGHT_ON;
 	  				  }
 	  			  }
-	  			  if (index == 8) {
+	  			  if (index == 8 || (index < 8 && password[index] == '*')) {
 	  				  start_time_wait = HAL_GetTick();
 	  				  turn_on_only_green();
 	  				  attempts = 0;
 	  				  index = 0;
 	  				  curr_lock_state = CODE_CORRECT;
-	  		      }
-	  		 } else {
-	  			 if (index != 0 && index == prev_index && start_time_await == 0) {
-	  				  start_time_await = HAL_GetTick();
-	  			 }
-	  			 if (index != 0 && index == prev_index && curr_tick_rate - start_time_await >= MAX_WAIT_TIME) {
-	  				  curr_lock_state = TIMEOUT;
-	  				  start_time_await = 0;
-	  				  start_time_wait = HAL_GetTick();
-	  				  turn_on_only_orange();
-	  			 }
-	  		 }
+	  			  }
+	  		  }
+	  		  if (index != 0 && index == prev_index && start_time_await == 0) {
+	  			  start_time_await = HAL_GetTick();
+	  		  }
+	  		  if (index != 0 && index == prev_index && curr_tick_rate - start_time_await >= MAX_WAIT_TIME) {
+	  			  curr_lock_state = TIMEOUT;
+	  			  start_time_await = 0;
+	  		      start_time_wait = HAL_GetTick();
+	  			  turn_on_only_orange();
+	  		  }
+	  		  break;
+	  	  case START_ENTER_NEW_COMBINATION:
+	  		  if (got_char) {
+	  			  if (!isalnum((unsigned char)c)) {
+	  				  curr_lock_state = START_ENTER_COMBINATION;
+	  				  index_of_input = 0;
+	  				  my_uart_write(incorrect_new_password_enter,
+	  						  sizeof(incorrect_new_password_enter) - 1);
+	  			  } else {
+	  				  char small_reg_char = (char)tolower((unsigned char)c);
+	  				  new_password[index_of_input] = small_reg_char;
+	  				  index_of_input++;
+	  				  if (index_of_input == 8) {
+	  					  my_uart_write(confirm_new_password_message,
+	  							  sizeof(confirm_new_password_message) - 1);
+	  				  }
+	  			  }
+	  		  }
+	  		  break;
+	  	  case INCORRECT_NUM:
+	  		  if (curr_tick_rate - start_time_wait >= 300) {
+	  			  turn_off_red();
+	  			  curr_lock_state = START_ENTER_COMBINATION;
+	  		  }
+	  		  break;
+	  	  case CODE_CORRECT:
+	  		  if (curr_tick_rate - start_time_wait >= 2000) {
+	  			  turn_off_green();
+	  			  curr_lock_state = START_ENTER_COMBINATION;
+	  		  }
+	  		  break;
+	  	  case CORRECT_SINGLE_CODE:
+	  		  if (curr_tick_rate - start_time_wait >= 300) {
+	  			  turn_off_orange();
+	  			  curr_lock_state = START_ENTER_COMBINATION;
+	  		  }
+	  		  break;
+	  	  case ALL_ATTEMPTS_END_LIGHT_OFF:
+	  		  turn_off_red();
+	  		  if (curr_tick_rate - start_time_attempts_end >= 300) {
+	  			  start_time_attempts_end = HAL_GetTick();
+	  			  curr_lock_state = ALL_ATTEMPTS_END_LIGHT_ON;
+	  		  }
+	  		  if (curr_tick_rate - start_time_wait >= 5000) {
+	  			  turn_off_red();
+	  			  curr_lock_state = START_ENTER_COMBINATION;
+	  		  }
+	  		  break;
+	  	  case ALL_ATTEMPTS_END_LIGHT_ON:
+	  		  turn_on_red();
+	  		  if (curr_tick_rate - start_time_attempts_end >= 300) {
+	  			  start_time_attempts_end = HAL_GetTick();
+	  			  curr_lock_state = ALL_ATTEMPTS_END_LIGHT_OFF;
+	  		  }
+	  		  if (curr_tick_rate - start_time_wait >= 5000) {
+	  			  turn_off_red();
+	  			  curr_lock_state = START_ENTER_COMBINATION;
+	  		  }
+	  		  break;
+	  	  case TIMEOUT:
+	  		  if (curr_tick_rate - start_time_wait >= 3000) {
+	  			  turn_off_orange();
+	  			  index = 0;
+	  			  curr_lock_state = START_ENTER_COMBINATION;
+	  		  }
+	  		  break;
+	  	  case NONE:
+	  		  break;
+
 	   }
   }
   /* USER CODE END 3 */
@@ -259,39 +358,6 @@ void SystemClock_Config(void)
   {
     Error_Handler();
   }
-}
-
-/**
-  * @brief USART6 Initialization Function
-  * @param None
-  * @retval None
-  */
-static void MX_USART6_UART_Init(void)
-{
-
-  /* USER CODE BEGIN USART6_Init 0 */
-
-  /* USER CODE END USART6_Init 0 */
-
-  /* USER CODE BEGIN USART6_Init 1 */
-
-  /* USER CODE END USART6_Init 1 */
-  huart6.Instance = USART6;
-  huart6.Init.BaudRate = 115200;
-  huart6.Init.WordLength = UART_WORDLENGTH_8B;
-  huart6.Init.StopBits = UART_STOPBITS_1;
-  huart6.Init.Parity = UART_PARITY_NONE;
-  huart6.Init.Mode = UART_MODE_TX_RX;
-  huart6.Init.HwFlowCtl = UART_HWCONTROL_NONE;
-  huart6.Init.OverSampling = UART_OVERSAMPLING_16;
-  if (HAL_UART_Init(&huart6) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  /* USER CODE BEGIN USART6_Init 2 */
-
-  /* USER CODE END USART6_Init 2 */
-
 }
 
 /**
