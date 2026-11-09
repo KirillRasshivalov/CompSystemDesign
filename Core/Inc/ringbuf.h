@@ -3,7 +3,7 @@
 
 #include <stdint.h>
 
-#define RINGBUF_SIZE 64u
+#define RINGBUF_SIZE 256u
 
 typedef struct {
 	uint8_t data[RINGBUF_SIZE];

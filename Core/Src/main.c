@@ -91,12 +91,12 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   /* USER CODE BEGIN 2 */
-  /* Свой GPIO-драйвер для кнопки/LED */
+
   my_gpio_init_pin(GPIOD, GPIO_PIN_13, MY_GPIO_MODE_OUTPUT_PP, MY_GPIO_NOPULL);
   my_gpio_init_pin(GPIOD, GPIO_PIN_14, MY_GPIO_MODE_OUTPUT_PP, MY_GPIO_NOPULL);
   my_gpio_init_pin(GPIOD, GPIO_PIN_15, MY_GPIO_MODE_OUTPUT_PP, MY_GPIO_NOPULL);
   my_gpio_init_pin(GPIOC, GPIO_PIN_15, MY_GPIO_MODE_INPUT, MY_GPIO_PULLUP);
-  /* Свой драйвер USART6 (часть 2, способ 1) — без HAL_UART_* */
+
   my_uart_init(9600);
   my_uart_set_mode(MY_UART_MODE_POLL);
   /* USER CODE END 2 */
@@ -124,18 +124,20 @@ int main(void)
   uint32_t start_time_await = 0;
   uint8_t prev_index = 0;
 
+  char move_to_input_password_message[] = "\nEnter new password.\n";
 
-  char move_to_input_password_message[]  = "Начинаем ввод нового пароля.\n";
+  char incorrect_new_password_enter[] = "\nInvalid character in new password.\n"
+		  "Press '+' to try again.\n";
 
-  char incorrect_new_password_enter[] = "Новый пароль не может содержать такого символа.\n Для повторного ввода снова нажмите '+'.\n";
+  char confirm_new_password_message[] = "\nConfirm password change: press 'y'.\n";
 
-  char confirm_new_password_message[] = "Подтвердите заменя пароля введя 'y' на клавиатуре.\n";
+  char password_correctly_changed_message[] = "\nPassword changed successfully!\n";
 
-  char password_correctly_changed_message[] = "Пароль успещно заменен!\n";
+  char password_change_cancelled_message[] = "\nPassword change cancelled.\n";
 
-  char turn_on_interrapting_mode_message[] = "Успешно включен режим ввода с прерываниями\n";
+  char turn_on_interrapting_mode_message[] = "\nInterrupt UART mode enabled.\n";
 
-  char turn_on_non_interrapting_mode_message[] = "Успешно включен режим ввода без прерываний\n";
+  char turn_on_non_interrapting_mode_message[] = "\nPolling UART mode enabled.\n";
 
   char c;
 
@@ -161,10 +163,13 @@ int main(void)
 		  }
 	  }
 
-	  /* Один API my_uart: в POLL читает SR/DR, в IT — очередь из IRQ */
 	  if (my_uart_try_getc(&c)) {
 		  got_char = 1;
-		  my_uart_putc(c); /* эхо */
+		  if (c == '\r' || c == '\n') {
+			  my_uart_putc('\n');
+		  } else {
+			  my_uart_putc(c);
+		  }
 		  switch (c) {
 		  case '+':
 			  curr_lock_state = START_ENTER_NEW_COMBINATION;
@@ -179,6 +184,7 @@ int main(void)
 		  case '\r':
 		  case '\n':
 			  if (curr_lock_state == START_ENTER_NEW_COMBINATION && index_of_input > 0) {
+				  curr_lock_state = CONFIRM_NEW_COMBINATION;
 				  my_uart_write(confirm_new_password_message,
 						  sizeof(confirm_new_password_message) - 1);
 			  }
@@ -186,7 +192,7 @@ int main(void)
 			  break;
 		  case 'y':
 		  case 'Y':
-			  if (curr_lock_state == START_ENTER_NEW_COMBINATION && index_of_input > 0) {
+			  if (curr_lock_state == CONFIRM_NEW_COMBINATION) {
 				  my_uart_write(password_correctly_changed_message,
 						  sizeof(password_correctly_changed_message) - 1);
 				  for (int i = 0; i < 8; i++) {
@@ -258,10 +264,22 @@ int main(void)
 	  				  new_password[index_of_input] = small_reg_char;
 	  				  index_of_input++;
 	  				  if (index_of_input == 8) {
+	  					  curr_lock_state = CONFIRM_NEW_COMBINATION;
 	  					  my_uart_write(confirm_new_password_message,
 	  							  sizeof(confirm_new_password_message) - 1);
 	  				  }
 	  			  }
+	  		  }
+	  		  break;
+	  	  case CONFIRM_NEW_COMBINATION:
+	  		  if (got_char) {
+	  			  index_of_input = 0;
+	  			  for (int i = 0; i < 8; i++) {
+	  				  new_password[i] = '*';
+	  			  }
+	  			  curr_lock_state = START_ENTER_COMBINATION;
+	  			  my_uart_write(password_change_cancelled_message,
+	  					  sizeof(password_change_cancelled_message) - 1);
 	  		  }
 	  		  break;
 	  	  case INCORRECT_NUM:

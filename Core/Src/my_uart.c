@@ -168,7 +168,10 @@ int my_uart_try_getc(char *c)
 void my_uart_putc(char c)
 {
 	if (mode == MY_UART_MODE_IT) {
-		(void)rb_push(&tx_q, (uint8_t)c);
+		/* Не теряем байты, если TX-буфер временно полон */
+		while (rb_push(&tx_q, (uint8_t)c) != 0) {
+			my_uart_kick_tx_it();
+		}
 		my_uart_kick_tx_it();
 		return;
 	}
