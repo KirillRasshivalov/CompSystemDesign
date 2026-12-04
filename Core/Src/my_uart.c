@@ -2,12 +2,6 @@
 #include "ringbuf.h"
 #include "stm32f427xx.h"
 
-/*
- * Собственный драйвер USART6 на регистрах (USART_TypeDef).
- * Без HAL_UART_* / LL_USART_*.
- * PCLK для USART6 при текущем тактировании проекта: HSI 16 МГц, APB2 div=1.
- */
-
 #define MY_UART            USART6
 #define MY_UART_IRQn       USART6_IRQn
 #define MY_UART_PCLK_HZ    16000000u
@@ -18,37 +12,28 @@ static volatile my_uart_mode_t mode = MY_UART_MODE_POLL;
 
 static void my_uart_gpio_clock_init(void)
 {
-	/* GPIOC clock */
 	RCC->AHB1ENR |= RCC_AHB1ENR_GPIOCEN;
-	/* USART6 clock (APB2) */
 	RCC->APB2ENR |= RCC_APB2ENR_USART6EN;
-	(void)RCC->APB2ENR; /* небольшая задержка после включения тактирования */
+	(void)RCC->APB2ENR;
 }
 
 static void my_uart_gpio_af_init(void)
 {
-	/* PC6 = TX, PC7 = RX → AF8 (USART6) */
-	/* MODER: 10 = alternate */
 	GPIOC->MODER &= ~((3u << (6u * 2u)) | (3u << (7u * 2u)));
 	GPIOC->MODER |=  ((2u << (6u * 2u)) | (2u << (7u * 2u)));
 
-	/* OTYPER: push-pull */
 	GPIOC->OTYPER &= ~((1u << 6u) | (1u << 7u));
 
-	/* OSPEEDR: high */
 	GPIOC->OSPEEDR |= ((3u << (6u * 2u)) | (3u << (7u * 2u)));
 
-	/* PUPDR: none */
 	GPIOC->PUPDR &= ~((3u << (6u * 2u)) | (3u << (7u * 2u)));
 
-	/* AFR[0] для пинов 0..7: AF8 = 8 */
 	GPIOC->AFR[0] &= ~((0xFu << (6u * 4u)) | (0xFu << (7u * 4u)));
 	GPIOC->AFR[0] |=  ((8u << (6u * 4u)) | (8u << (7u * 4u)));
 }
 
 static uint16_t my_uart_calc_brr(uint32_t pclk, uint32_t baud)
 {
-	/* OVER8=0: BRR = (pclk + baud/2) / baud  (как в HAL для F4 sampling16) */
 	return (uint16_t)((pclk + (baud / 2u)) / baud);
 }
 
@@ -62,7 +47,6 @@ static void my_uart_hw_enable(uint32_t baud)
 
 	MY_UART->BRR = my_uart_calc_brr(MY_UART_PCLK_HZ, baud);
 
-	/* 8N1, TX+RX */
 	MY_UART->CR1 = USART_CR1_TE | USART_CR1_RE;
 	MY_UART->CR1 |= USART_CR1_UE;
 }
@@ -76,7 +60,7 @@ static void my_uart_irq_disable_lines(void)
 static void my_uart_kick_tx_it(void)
 {
 	if (MY_UART->CR1 & USART_CR1_TXEIE) {
-		return; /* уже шлём по TXE */
+		return;
 	}
 	if (tx_q.count > 0u) {
 		MY_UART->CR1 |= USART_CR1_TXEIE;
@@ -85,9 +69,7 @@ static void my_uart_kick_tx_it(void)
 
 static void my_uart_putc_blocking(char c)
 {
-	while ((MY_UART->SR & USART_SR_TXE) == 0u) {
-		/* ждём освобождения DR */
-	}
+	while ((MY_UART->SR & USART_SR_TXE) == 0u) { }
 	MY_UART->DR = (uint16_t)((uint8_t)c);
 }
 
@@ -111,7 +93,6 @@ void my_uart_set_mode(my_uart_mode_t new_mode)
 	rb_clear(&rx_q);
 	rb_clear(&tx_q);
 
-	/* сброс ошибок: читать SR затем DR */
 	(void)MY_UART->SR;
 	(void)MY_UART->DR;
 
@@ -168,7 +149,6 @@ int my_uart_try_getc(char *c)
 void my_uart_putc(char c)
 {
 	if (mode == MY_UART_MODE_IT) {
-		/* Не теряем байты, если TX-буфер временно полон */
 		while (rb_push(&tx_q, (uint8_t)c) != 0) {
 			my_uart_kick_tx_it();
 		}
@@ -190,13 +170,11 @@ void my_uart_irq_handler(void)
 {
 	uint32_t sr = MY_UART->SR;
 
-	/* Приём */
 	if ((sr & USART_SR_RXNE) && (MY_UART->CR1 & USART_CR1_RXNEIE)) {
 		uint8_t b = (uint8_t)(MY_UART->DR & 0xFFu);
 		(void)rb_push(&rx_q, b);
 	}
 
-	/* Передача */
 	if ((sr & USART_SR_TXE) && (MY_UART->CR1 & USART_CR1_TXEIE)) {
 		uint8_t b;
 		if (rb_pop(&tx_q, &b) == 0) {
@@ -206,7 +184,6 @@ void my_uart_irq_handler(void)
 		}
 	}
 
-	/* Сброс overrun: SR + DR */
 	if (sr & USART_SR_ORE) {
 		(void)MY_UART->DR;
 	}
